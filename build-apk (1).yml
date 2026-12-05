@@ -1,0 +1,86 @@
+name: Build CertiFlow Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # Jika proyek diunggah sebagai file .zip, ekstrak otomatis di sini.
+      # Jika proyek sudah berupa file/folder biasa, langkah ini dilewati.
+      - name: Extract Project ZIP (jika ada)
+        run: |
+          if [ ! -f package.json ]; then
+            ZIP_FILE=$(ls -t *.zip 2>/dev/null | head -n 1)
+            if [ -z "$ZIP_FILE" ]; then
+              echo "::error::Tidak ada package.json maupun file .zip di root repository."
+              exit 1
+            fi
+          else
+            ZIP_FILE=$(ls -t *.zip 2>/dev/null | head -n 1 || true)
+          fi
+
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Mengekstrak $ZIP_FILE ..."
+            mkdir -p /tmp/proj_unzip
+            unzip -o -q "$ZIP_FILE" -d /tmp/proj_unzip
+            # Jika isi zip dibungkus satu folder, naikkan isinya satu tingkat
+            COUNT=$(ls -A /tmp/proj_unzip | wc -l)
+            if [ "$COUNT" -eq 1 ] && [ -d "/tmp/proj_unzip/$(ls -A /tmp/proj_unzip)" ]; then
+              cp -a "/tmp/proj_unzip/$(ls -A /tmp/proj_unzip)/." .
+            else
+              cp -a /tmp/proj_unzip/. .
+            fi
+          fi
+
+          echo "Isi proyek:"
+          ls -la
+          test -f package.json || { echo "::error::package.json tidak ditemukan setelah ekstrak."; exit 1; }
+          test -d www || { echo "::error::Folder www tidak ditemukan setelah ekstrak."; exit 1; }
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Dependencies
+        run: npm install
+
+      - name: Add Android Platform & Sync Capacitor
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          node scripts/patch-android.js
+          npx cap sync android
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x android/gradlew
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          ./gradlew assembleDebug
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CertiFlow-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
