@@ -8,80 +8,82 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-apk:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Mengambil source code repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Packages
+      # 2. Mengekstrak ZIP proyek jika package.json belum tersedia
+      - name: Extract Project ZIP
+        shell: bash
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      - name: Locate Project
-        run: |
-          echo "Isi repository:"
-          ls -la
+          set -e
 
           if [ ! -f package.json ]; then
             ZIP_FILE=$(find . -maxdepth 2 -type f -name "*.zip" | head -n 1)
 
             if [ -z "$ZIP_FILE" ]; then
-              echo "ERROR: package.json dan file ZIP proyek tidak ditemukan."
+              echo "::error::File ZIP proyek tidak ditemukan."
               exit 1
             fi
 
-            echo "Mengekstrak: $ZIP_FILE"
-            mkdir -p extracted
-            unzip -o "$ZIP_FILE" -d extracted
+            echo "Mengekstrak $ZIP_FILE"
 
-            PROJECT_DIR=$(find extracted -name package.json -printf '%h\n' | head -n 1)
+            mkdir -p /tmp/certiflow
+            unzip -o "$ZIP_FILE" -d /tmp/certiflow
+
+            PROJECT_DIR=$(find /tmp/certiflow -name package.json -printf '%h\n' | head -n 1)
 
             if [ -z "$PROJECT_DIR" ]; then
-              echo "ERROR: package.json tidak ditemukan dalam ZIP."
+              echo "::error::package.json tidak ditemukan dalam ZIP."
               exit 1
             fi
 
             cp -a "$PROJECT_DIR"/. .
           fi
 
-          test -f package.json || {
-            echo "ERROR: package.json tidak ditemukan."
-            exit 1
-          }
+          test -f package.json
+          test -d www
 
+          echo "Struktur proyek berhasil ditemukan."
+          ls -la
+
+      # 3. Menyiapkan Java
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 4. Menyiapkan Node.js
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # 5. Menyiapkan Android SDK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      # 6. Menginstal dependency
       - name: Install Dependencies
-        run: npm install
+        run: npm install --no-audit --no-fund
 
-      - name: Validate Capacitor
+      # 7. Mempersiapkan aplikasi web
+      - name: Prepare Web Assets
         run: |
-          node -e "require('@capacitor/core')"
-          if [ ! -d www ]; then
-            echo "Folder www tidak ditemukan. Pastikan proyek menghasilkan folder www."
-            exit 1
-          fi
+          npm run build
+          npm run validate
 
+      # 8. Menyiapkan Capacitor Android
       - name: Prepare Capacitor Android
         run: |
           if [ ! -d android ]; then
@@ -90,39 +92,48 @@ jobs:
 
           npx cap sync android
 
+      # 9. Patch konfigurasi Android
       - name: Patch Android Project
         run: |
           if [ -f scripts/patch-android.js ]; then
             node scripts/patch-android.js
           else
-            echo "Tidak ada patch-android.js, melewati tahap patch."
+            echo "::error::patch-android.js tidak ditemukan."
+            exit 1
           fi
 
+      # 10. Memastikan Gradle siap
       - name: Validate Gradle Wrapper
         run: |
           if [ ! -f android/gradlew ]; then
-            echo "ERROR: android/gradlew tidak ditemukan."
+            echo "::error::Gradle wrapper tidak ditemukan."
             exit 1
           fi
+
           chmod +x android/gradlew
 
+      # 11. Build APK
       - name: Build Debug APK
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
 
+      # 12. Memastikan APK berhasil dibuat
       - name: Verify APK
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
+
           if [ ! -f "$APK" ]; then
-            echo "ERROR: APK tidak berhasil dibuat."
+            echo "::error::APK gagal dibuat."
             exit 1
           fi
+
           ls -lh "$APK"
 
-      - name: Upload APK
+      # 13. Mengunggah APK
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: CertiFlow-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
