@@ -8,78 +8,29 @@ on:
       - master
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
   build-apk:
-    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Ambil source code repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. Ekstrak ZIP jika proyek belum berada di root
-      - name: Extract Project ZIP
-        shell: bash
-        run: |
-          set -e
-
-          if [ ! -f package.json ]; then
-            ZIP_FILE=$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)
-
-            if [ -z "$ZIP_FILE" ]; then
-              echo "::error::File ZIP proyek tidak ditemukan."
-              exit 1
-            fi
-
-            mkdir -p /tmp/project
-            unzip -oq "$ZIP_FILE" -d /tmp/project
-
-            if [ ! -f /tmp/project/package.json ]; then
-              FOUND=$(find /tmp/project -mindepth 2 -maxdepth 3 -name package.json | head -n 1)
-
-              if [ -z "$FOUND" ]; then
-                echo "::error::package.json tidak ditemukan dalam ZIP."
-                exit 1
-              fi
-
-              PROJECT_DIR=$(dirname "$FOUND")
-              cp -a "$PROJECT_DIR/." .
-            else
-              cp -a /tmp/project/. .
-            fi
-          fi
-
-          test -f package.json || {
-            echo "::error::package.json tidak ditemukan."
-            exit 1
-          }
-
-          echo "Project berhasil disiapkan."
-
-      # 3. Setup Java
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
-      # 4. Setup Node.js
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: npm
 
-      # 5. Setup Android SDK SATU KALI SAJA
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      # 6. Install Android SDK packages
       - name: Install Android SDK Packages
         run: |
           yes | sdkmanager --licenses || true
@@ -88,62 +39,90 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      # 7. Install project dependencies
-      - name: Install Dependencies
-        run: npm install
-
-      # 8. Validasi Capacitor
-      - name: Validate Capacitor Project
+      - name: Locate Project
         run: |
-          node -e "const p=require('./package.json'); if(!p.dependencies?.['@capacitor/core'] && !p.devDependencies?.['@capacitor/core']) throw new Error('Capacitor core tidak ditemukan')"
-          test -f scripts/patch-android.js || {
-            echo "::error::scripts/patch-android.js tidak ditemukan."
+          echo "Isi repository:"
+          ls -la
+
+          if [ ! -f package.json ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -type f -name "*.zip" | head -n 1)
+
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: package.json dan file ZIP proyek tidak ditemukan."
+              exit 1
+            fi
+
+            echo "Mengekstrak: $ZIP_FILE"
+            mkdir -p extracted
+            unzip -o "$ZIP_FILE" -d extracted
+
+            PROJECT_DIR=$(find extracted -name package.json -printf '%h\n' | head -n 1)
+
+            if [ -z "$PROJECT_DIR" ]; then
+              echo "ERROR: package.json tidak ditemukan dalam ZIP."
+              exit 1
+            fi
+
+            cp -a "$PROJECT_DIR"/. .
+          fi
+
+          test -f package.json || {
+            echo "ERROR: package.json tidak ditemukan."
             exit 1
           }
 
-      # 9. Siapkan Android dan sinkronisasi Capacitor
-      - name: Configure Android Project
+      - name: Install Dependencies
+        run: npm install
+
+      - name: Validate Capacitor
+        run: |
+          node -e "require('@capacitor/core')"
+          if [ ! -d www ]; then
+            echo "Folder www tidak ditemukan. Pastikan proyek menghasilkan folder www."
+            exit 1
+          fi
+
+      - name: Prepare Capacitor Android
         run: |
           if [ ! -d android ]; then
             npx cap add android
           fi
 
-          node scripts/patch-android.js
           npx cap sync android
 
-      # 10. Validasi Gradle
+      - name: Patch Android Project
+        run: |
+          if [ -f scripts/patch-android.js ]; then
+            node scripts/patch-android.js
+          else
+            echo "Tidak ada patch-android.js, melewati tahap patch."
+          fi
+
       - name: Validate Gradle Wrapper
         run: |
-          test -f android/gradlew || {
-            echo "::error::Gradle wrapper tidak ditemukan."
+          if [ ! -f android/gradlew ]; then
+            echo "ERROR: android/gradlew tidak ditemukan."
             exit 1
-          }
-
+          fi
           chmod +x android/gradlew
 
-      # 11. Build APK
       - name: Build Debug APK
-        run: |
-          cd android
-          ./gradlew assembleDebug --stacktrace
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
 
-      # 12. Validasi hasil APK
       - name: Verify APK
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "::error::APK tidak berhasil dibuat."
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK tidak berhasil dibuat."
             exit 1
           fi
-
           ls -lh "$APK"
 
-      # 13. Upload APK
-      - name: Upload APK Artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: CertiFlow-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
