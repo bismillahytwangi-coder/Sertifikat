@@ -10,8 +10,14 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+
 
       # Jika proyek diunggah sebagai file .zip, ekstrak otomatis di sini.
       # Jika proyek sudah berupa file/folder biasa, langkah ini dilewati.
