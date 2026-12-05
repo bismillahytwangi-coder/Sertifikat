@@ -17,30 +17,28 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Mengambil source code repository
+      # 1. Mengambil repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. Mengekstrak ZIP proyek jika package.json belum tersedia
+      # 2. Mengekstrak ZIP proyek
       - name: Extract Project ZIP
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           if [ ! -f package.json ]; then
             ZIP_FILE=$(find . -maxdepth 2 -type f -name "*.zip" | head -n 1)
 
             if [ -z "$ZIP_FILE" ]; then
-              echo "::error::File ZIP proyek tidak ditemukan."
+              echo "::error::ZIP proyek tidak ditemukan."
               exit 1
             fi
 
-            echo "Mengekstrak $ZIP_FILE"
-
             mkdir -p /tmp/certiflow
-            unzip -o "$ZIP_FILE" -d /tmp/certiflow
+            unzip -oq "$ZIP_FILE" -d /tmp/certiflow
 
-            PROJECT_DIR=$(find /tmp/certiflow -name package.json -printf '%h\n' | head -n 1)
+            PROJECT_DIR=$(find /tmp/certiflow -type f -name package.json -printf '%h\n' | head -n 1)
 
             if [ -z "$PROJECT_DIR" ]; then
               echo "::error::package.json tidak ditemukan dalam ZIP."
@@ -53,37 +51,36 @@ jobs:
           test -f package.json
           test -d www
 
-          echo "Struktur proyek berhasil ditemukan."
-          ls -la
-
-      # 3. Menyiapkan Java
+      # 3. Setup Java
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # 4. Menyiapkan Node.js
+      # 4. Setup Node.js
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      # 5. Menyiapkan Android SDK
+      # 5. Setup Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
-      # 6. Menginstal dependency
+      # 6. Install dependencies
       - name: Install Dependencies
         run: npm install --no-audit --no-fund
 
-      # 7. Mempersiapkan aplikasi web
+      # 7. Build web assets
       - name: Prepare Web Assets
         run: |
           npm run build
           npm run validate
 
-      # 8. Menyiapkan Capacitor Android
+      # 8. Setup Capacitor
       - name: Prepare Capacitor Android
         run: |
           if [ ! -d android ]; then
@@ -92,24 +89,16 @@ jobs:
 
           npx cap sync android
 
-      # 9. Patch konfigurasi Android
+      # 9. Patch Android
       - name: Patch Android Project
         run: |
-          if [ -f scripts/patch-android.js ]; then
-            node scripts/patch-android.js
-          else
-            echo "::error::patch-android.js tidak ditemukan."
-            exit 1
-          fi
+          test -f scripts/patch-android.js
+          node scripts/patch-android.js
 
-      # 10. Memastikan Gradle siap
+      # 10. Validasi Gradle
       - name: Validate Gradle Wrapper
         run: |
-          if [ ! -f android/gradlew ]; then
-            echo "::error::Gradle wrapper tidak ditemukan."
-            exit 1
-          fi
-
+          test -f android/gradlew
           chmod +x android/gradlew
 
       # 11. Build APK
@@ -117,7 +106,7 @@ jobs:
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
 
-      # 12. Memastikan APK berhasil dibuat
+      # 12. Validasi APK
       - name: Verify APK
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
@@ -129,7 +118,7 @@ jobs:
 
           ls -lh "$APK"
 
-      # 13. Mengunggah APK
+      # 13. Upload APK
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
